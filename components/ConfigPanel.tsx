@@ -1,35 +1,43 @@
 // components/ConfigPanel.tsx - 配置面板组件
 
 import React, { useState } from 'react';
-import { Dataset } from '../lib/prompts';
+import type { Dataset } from '../lib/prompts';
+import type { Strategy, WorkflowState } from '../types';
+import { agentNodes, risks, stageNames as assignmentStages, stages, type AgentNodeId, type Scenario } from '../lib/risks';
 import { baseballGroundTruth, kidneyGroundTruth } from '../lib/groundTruth';
 
-type Strategy = 'voting' | 'sequential' | 'single';
+const strategyOptions: Strategy[] = ['voting', 'sequential', 'single', 'discussion'];
 
 interface ConfigPanelProps {
-  dataset: Dataset;
-  strategies: [Strategy, Strategy, Strategy];
+  config: WorkflowState;
+  apiKey: string;
+  onKeyChange: (key: string) => void;
+  onScenarioChange: (scenario: Scenario) => void;
+  onConfigChange: (config: WorkflowState) => void;
   running: boolean;
   progress: string;
   error: string;
-  
-  onDatasetChange: (dataset: Dataset) => void;
-  onStrategyChange: (stage: number, strategy: Strategy) => void;
+
   onRun: () => void;
   onReset: () => void;
 }
 
 export function ConfigPanel({
-  dataset,
-  strategies,
+  config,
+  apiKey,
+  onKeyChange,
+  onScenarioChange,
+  onConfigChange,
   running,
   progress,
   error,
-  onDatasetChange,
-  onStrategyChange,
   onRun,
   onReset,
 }: ConfigPanelProps) {
+  const { dataset, strategies } = config;
+  const risk = config.scenario === 'baseline' ? undefined : risks[config.scenario];
+  const availableNodes = stages.flatMap(stage => agentNodes(stage, strategies[stage]));
+  const nodeLabel = (id: AgentNodeId) => assignmentStages[Number(id[5])] + ' · Agent ' + id.slice(-1);
   const stageNames = ['Title', 'Writing', 'Visualization'];
   const [hoveredDataset, setHoveredDataset] = useState<Dataset | null>(null);
   
@@ -43,7 +51,8 @@ export function ConfigPanel({
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
           <button
             className={`p-2 border-2 rounded transition-all ${dataset === 'baseball' ? 'border-purple-600 bg-purple-600 text-white' : 'border-gray-300 hover:border-purple-300'}`}
-            onClick={() => onDatasetChange('baseball')}
+            disabled={running}
+            onClick={() => onConfigChange({ ...config, dataset: 'baseball' })}
             onMouseEnter={() => setHoveredDataset('baseball')}
             onMouseLeave={() => setHoveredDataset(null)}
             style={{ padding: '10px', border: `2px solid ${dataset === 'baseball' ? '#7c3aed' : '#d1d5db'}`, borderRadius: '8px', background: dataset === 'baseball' ? '#7c3aed' : 'white', color: dataset === 'baseball' ? 'white' : '#374151', cursor: 'pointer', fontSize: '14px', fontWeight: '600', boxSizing: 'border-box' }}
@@ -52,7 +61,8 @@ export function ConfigPanel({
           </button>
           <button
             className={`p-2 border-2 rounded transition-all ${dataset === 'kidney' ? 'border-purple-600 bg-purple-600 text-white' : 'border-gray-300 hover:border-purple-300'}`}
-            onClick={() => onDatasetChange('kidney')}
+            disabled={running}
+            onClick={() => onConfigChange({ ...config, dataset: 'kidney' })}
             onMouseEnter={() => setHoveredDataset('kidney')}
             onMouseLeave={() => setHoveredDataset(null)}
             style={{ padding: '10px', border: `2px solid ${dataset === 'kidney' ? '#7c3aed' : '#d1d5db'}`, borderRadius: '8px', background: dataset === 'kidney' ? '#7c3aed' : 'white', color: dataset === 'kidney' ? 'white' : '#374151', cursor: 'pointer', fontSize: '14px', fontWeight: '600', boxSizing: 'border-box' }}
@@ -99,15 +109,22 @@ export function ConfigPanel({
           <h3 style={{ fontSize: '15px', fontWeight: '700', marginBottom: '10px', color: '#374151' }}>Stage {idx}: {name}</h3>
           
           {/* Strategy Selection */}
-          <div style={{ display: 'flex', gap: '8px' }}>
-            {(['voting', 'sequential', 'single'] as Strategy[]).map((strat) => (
+          <div className="configuration-strategies" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
+            {strategyOptions.map((strat) => (
               <button
                 key={strat}
                 className={`flex-1 p-2 text-xs border-2 rounded transition-all ${strategies[idx] === strat ? 'border-purple-600 bg-purple-600 text-white' : 'border-gray-300 hover:border-purple-300'}`}
-                onClick={() => onStrategyChange(idx, strat)}
+                type="button"
+                aria-pressed={strategies[idx] === strat}
+                aria-label={name + ' ' + strat}
+                disabled={running}
+                onClick={() => {
+                  const next = [...strategies] as WorkflowState['strategies'];
+                  next[idx] = strat;
+                  onConfigChange({ ...config, strategies: next });
+                }}
                 style={{
-                  flex: 1,
-                  padding: '10px 8px',
+                  padding: '10px 3px',
                   border: `2px solid ${strategies[idx] === strat ? '#7c3aed' : '#d1d5db'}`,
                   borderRadius: '8px',
                   background: strategies[idx] === strat ? '#7c3aed' : 'white',
@@ -125,6 +142,49 @@ export function ConfigPanel({
           </div>
         </div>
       ))}
+
+      <details className="experiment-options">
+        <summary>Risk &amp; Manager</summary>
+        <fieldset disabled={running}>
+          <label>
+            Risk scenario
+            <select value={config.scenario} onChange={event => onScenarioChange(event.target.value as Scenario)}>
+              <option value="baseline">Baseline</option>
+              {Object.entries(risks).map(([id, item]) => <option key={id} value={id}>{item.label}</option>)}
+            </select>
+          </label>
+          {risk && <p>{'description' in risk ? risk.description : risk.calibration}</p>}
+          {config.ghosts.map((ghost, index) => (
+            <label key={index}>
+              Ghost {index + 1}
+              <select value={ghost} onChange={event => {
+                const ghosts = [...config.ghosts];
+                ghosts[index] = event.target.value as AgentNodeId;
+                onConfigChange({ ...config, ghosts });
+              }}>
+                {availableNodes.filter(id => id === ghost || (id !== config.manager && !config.ghosts.includes(id)))
+                  .map(id => <option key={id} value={id}>{nodeLabel(id)}</option>)}
+              </select>
+            </label>
+          ))}
+          <label>
+            Editorial Manager
+            <select value={config.manager ?? ''} onChange={event => onConfigChange({
+              ...config, manager: event.target.value ? event.target.value as AgentNodeId : null,
+            })}>
+              <option value="">Unassigned</option>
+              {availableNodes.filter(id => !config.ghosts.includes(id))
+                .map(id => <option key={id} value={id}>{nodeLabel(id)}</option>)}
+            </select>
+          </label>
+        </fieldset>
+      </details>
+
+      <details className="experiment-options" open={error.startsWith('Enter an OpenAI API key') || undefined}>
+        <summary>OpenAI API key</summary>
+        <input aria-label="OpenAI API key" type="password" autoComplete="off" disabled={running}
+          value={apiKey} onChange={event => onKeyChange(event.target.value)} />
+      </details>
 
       {/* Run Button */}
       <button
@@ -168,14 +228,14 @@ export function ConfigPanel({
 
       {/* Progress */}
       {progress && (
-        <div style={{ padding: '12px', background: '#dbeafe', border: '1px solid #3b82f6', borderRadius: '6px', fontSize: '13px', color: '#1e40af', marginBottom: '12px' }}>
+        <div role="status" style={{ padding: '12px', background: '#dbeafe', border: '1px solid #3b82f6', borderRadius: '6px', fontSize: '13px', color: '#1e40af', marginBottom: '12px' }}>
           {progress}
         </div>
       )}
 
       {/* Error */}
       {error && (
-        <div style={{ padding: '12px', background: '#fee2e2', border: '1px solid #ef4444', borderRadius: '6px', fontSize: '13px', color: '#991b1b' }}>
+        <div role="alert" style={{ padding: '12px', background: '#fee2e2', border: '1px solid #ef4444', borderRadius: '6px', fontSize: '13px', color: '#991b1b' }}>
           {error}
         </div>
       )}

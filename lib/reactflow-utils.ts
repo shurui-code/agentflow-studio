@@ -1,7 +1,8 @@
 // lib/reactflow-utils.ts - ReactFlow 节点和边生成
 
-import { Node, Edge } from 'reactflow';
-import { Strategy } from '../types';
+import { Position, type Node, type Edge } from 'reactflow';
+import type { NodeOutput, Strategy, WorkflowState } from '../types';
+import { stages, type AgentNodeId } from './risks.ts';
 
 const nodeStyles = {
   default: { background: '#fff', borderWidth: '2px', borderStyle: 'solid', borderColor: '#e0e0e0', borderRadius: '8px', padding: '10px', cursor: 'pointer' },
@@ -245,7 +246,8 @@ export function generateFinalNodes(): Node[] {
     { 
       id: 'final-report', 
       data: { label: '📄 Final Report\n[Click to view]' }, 
-      position: { x: 400, y: 1200 }, 
+      position: { x: 505, y: 1000 },
+      type: 'output', 
       style: { 
         ...nodeStyles.default, 
         ...nodeStyles.clickable, 
@@ -266,4 +268,74 @@ export function generateFinalEdges(): Edge[] {
   return [
     { id: 'e-s2-final', source: 'stage2-end', target: 'final-report', sourceHandle: 'bottom', targetHandle: 'top', animated: true, style: { stroke: '#f59e0b', strokeWidth: 3 } },
   ];
+}
+
+export function buildWorkflowGraph(
+  config: WorkflowState, outputs: Record<string, NodeOutput>, activeStage: number, finished: boolean,
+) {
+  const nodes: Node[] = [];
+  const edges: Edge[] = [];
+  for (const stage of stages) {
+    const strategy = config.strategies[stage];
+    const layout = strategy === 'discussion' ? 'sequential' : strategy;
+    const stageNodes = generateNodes(stage, layout);
+    const stageEdges = generateEdges(stage, layout);
+    const prefix = 'stage' + stage;
+    if (strategy === 'discussion') {
+      const start = stageNodes[0];
+      const end = stageNodes.find(node => node.id === prefix + '-end');
+      if (start && end) {
+        start.data.label = start.data.label.replace('[Sequential]', '[Discussion]');
+        const facilitator = {
+          id: prefix + '-facilitator',
+          position: end.position,
+          data: { label: '💬 Discussion Facilitator' },
+          style: { ...nodeStyles.default, background: '#fef3c7', borderColor: stageColors[stage], fontWeight: 'bold' as const },
+        };
+        end.position = { ...end.position, x: end.position.x + 175 };
+        const lastEdge = stageEdges.find(edge => edge.target === end.id);
+        if (lastEdge) lastEdge.target = facilitator.id;
+        stageNodes.push(facilitator);
+        stageEdges.push({
+          id: prefix + '-facilitator-end',
+          source: facilitator.id, target: end.id, style: { stroke: stageColors[stage], strokeWidth: 3 },
+        });
+      }
+    }
+    for (const node of stageNodes) {
+      const agent = /^stage\d-agent(\d)$/.exec(node.id);
+      if (agent) {
+        const isGhost = config.ghosts.includes(node.id as AgentNodeId);
+        const isManager = node.id === config.manager;
+        if (strategy === 'discussion') node.data.label = '🤖 Agent ' + agent[1] + '\n(Turn ' + agent[1] + ')\n[Click]';
+        if (isGhost) {
+          node.data.label = node.data.label.replace(/^🤖 (Agent \d|Single Agent)/, '👻 Ghost ' + (config.ghosts.indexOf(node.id as AgentNodeId) + 1));
+        }
+        if (isManager) {
+          const review = outputs[node.id]?.verification?.status;
+          node.data.label += '\nManager' + (review ? ' · ' + review.replace('_', ' ') : '');
+        }
+        if (isGhost || isManager) {
+          node.style = { ...node.style, borderColor: isGhost ? '#a21caf' : '#0f766e' };
+        }
+      }
+      if (activeStage === stage) node.style = { ...node.style, background: nodeStyles.running.background };
+      if (finished && node.id === 'stage2-end') node.sourcePosition = Position.Bottom;
+    }
+    nodes.push(...stageNodes);
+    edges.push(...stageEdges);
+    if (stage > 0) {
+      edges.push({
+        id: 'e-connect-' + (stage - 1) + '-' + stage,
+        source: 'stage' + (stage - 1) + '-end', target: prefix + '-start',
+        animated: true, style: { stroke: '#9ca3af', strokeWidth: 2, strokeDasharray: '5,5' },
+      });
+    }
+  }
+
+  if (finished) {
+    nodes.push(...generateFinalNodes());
+    edges.push(...generateFinalEdges());
+  }
+  return { nodes, edges };
 }
